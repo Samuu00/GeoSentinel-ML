@@ -1,0 +1,7 @@
+# Foto scaricate e modelli esportati: si rigenerano dai manifesti e dal notebook
+data/
+models/
+__pycache__/
+.ipynb_checkpoints/
+*.zip
+.idea/
