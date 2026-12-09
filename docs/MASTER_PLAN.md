@@ -12,7 +12,8 @@ dell'app; le decisioni sono nell'ADR-0030 del backend (`GeoSentinel-Backend/docs
   senza fonte esce dalle classi.
 - **Foto e modelli fuori da git** (`data/`, `models/`): si rigenerano dai manifesti e dal notebook. In git vanno
   script, manifesti, notebook e documenti.
-- **Il codice lo scrive l'utente** (notebook compreso); Claude prepara il piano e revisiona. Niente attribuzioni a
+- **Il codice lo scrive l'utente**; Claude prepara il piano e revisiona. Eccezioni chieste dall'utente: script del
+  dataset (F1, F2) e notebook (F4–F6), scritti da Claude. Niente attribuzioni a
   Claude nei commit.
 - La metrica che conta di più è il **richiamo delle specie mortali**, riportato sempre a parte e mai nascosto nella
   media.
@@ -28,9 +29,12 @@ GeoSentinel-ML/
 │   ├── excluded.csv          foto escluse (duplicati, etichette dubbie), saltate dal downloader
 │   └── photos.csv            ogni foto: codice, osservazione, osservatore, licenza, autore, URL, file
 ├── scripts/                  inat.py, build_classes.py, download_photos.py
-├── notebooks/train.ipynb     addestramento su Colab o Kaggle
+├── notebooks/
+│   ├── train.ipynb           addestramento, valutazione ed esportazione (Kaggle, GPU)
+│   └── quantize.ipynb        confronto fp32 / fp16 / int8 e scelta del formato (Kaggle, CPU)
 ├── data/                     (fuori da git) images/<codice>/<id>.jpg, meta/, download.log
-└── models/                   (fuori da git) mushrooms-<versione>.onnx, labels.json, metriche
+└── models/                   (fuori da git) mushrooms-<versione>.onnx, labels.json, formats.csv, split.csv,
+                              test_recall.csv, history.csv
 ```
 
 ## 2. Fasi
@@ -96,10 +100,10 @@ GeoSentinel-ML/
   Kaggle (30 ore di GPU a settimana).
 
 **Checkpoint:**
-- [ ] repository privato con script e manifesti
-- [ ] dati raggiungibili dal notebook
+- [x] repository privato con script e manifesti
+- [x] dati raggiungibili dal notebook: dataset privato su Kaggle, 32.639 foto trovate, nessuna mancante (08/12)
 
-### F4 — Notebook di addestramento (`notebooks/train.ipynb`, scritto dall'utente)
+### F4 — Notebook di addestramento (`notebooks/train.ipynb`, scritto da Claude su richiesta, 08/12)
 1. **Ambiente:** GPU T4 (Colab) o P100/T4 (Kaggle); `timm`, `onnx`, `onnxruntime`. Seme fisso per riprodurre la
    divisione.
 2. **Divisione per osservatore:** per ogni specie gli osservatori (colonna `observer`), non le singole foto, vanno in
@@ -118,15 +122,16 @@ GeoSentinel-ML/
    - fase 1: rete congelata tranne il classificatore, 3–5 epoche, AdamW con learning rate 1e-3;
    - fase 2: tutto sbloccato, 15–25 epoche, learning rate 1e-4 con discesa graduale (cosine), `label_smoothing=0.1`,
      batch 64, mixed precision (`torch.autocast`);
-   - classi sbilanciate (da 8 a 300 foto): `WeightedRandomSampler` o pesi nella loss;
-   - salvataggio del modello migliore sulla validazione (accuratezza e richiamo delle mortali).
+   - classi sbilanciate (da circa 50 a 210 foto in addestramento): `WeightedRandomSampler` con peso 1/√n;
+   - salvataggio del modello migliore sulla validazione, per richiamo medio.
 6. **Prova breve prima di quella vera:** poche classi e una o due epoche, per controllare che il notebook arrivi fino
    all'esportazione.
 
 **Checkpoint:**
-- [ ] divisione per osservatore salvata, nessun osservatore in due parti
-- [ ] prova breve fino all'esportazione senza errori
-- [ ] addestramento completo con le curve di loss e accuratezza
+- [x] divisione per osservatore salvata, nessun osservatore in due parti: 22.657 / 4.951 / 4.899 foto
+- [x] prova breve fino all'esportazione senza errori
+- [x] addestramento completo con le curve di loss e accuratezza: 4 + 20 epoche su una T4, circa 50 minuti; la
+  validazione si ferma a 0,805 dall'epoca 13 (`history.csv`)
 
 ### F5 — Valutazione (per la tesi)
 - Sul test: accuratezza top-1 e top-5, richiamo per classe e richiamo medio.
@@ -142,34 +147,75 @@ GeoSentinel-ML/
 - Confronto MobileNetV3 contro EfficientNet-B0 (accuratezza, dimensione, tempo su CPU).
 
 **Checkpoint:**
-- [ ] tabella delle metriche sul test, con il richiamo delle mortali a parte
-- [ ] soglia scelta e motivata
-- [ ] matrice di confusione delle coppie pericolose
+- [x] tabella delle metriche sul test, con il richiamo delle mortali a parte
+- [x] soglia scelta e motivata
+- [x] errori sulle coppie pericolose (elenco degli scambi con le mortali al posto della matrice completa)
+- [ ] confronto con EfficientNet-B0 (facoltativo, per la tesi)
 
-### F6 — Esportazione
-- `torch.onnx.export` con opset 17 e ingresso `1×3×224×224`; verifica con `onnxruntime` che le uscite coincidano con
-  quelle di PyTorch (differenza massima piccola).
-- Quantizzazione int8 con `onnxruntime.quantization.quantize_static`, calibrata su un centinaio di immagini di
-  validazione (per le reti convoluzionali è meglio della dinamica). Accuratezza e richiamo delle mortali misurati di
-  nuovo dopo la quantizzazione.
-- `labels.json` accanto al modello:
+**Risultati sul test (modello `2026-12-08.1`, 4.899 foto, una per osservazione, autori mai visti):**
+
+| metrica | valore |
+|---|---|
+| top-1 / top-5 | 0,806 / 0,947 |
+| richiamo medio | 0,809 |
+| soglia di "non riconosciuto" (scelta sulla validazione: risposte giuste ≥ 90%) | 0,33 |
+| con la soglia | risponde all'82% delle foto, giuste l'89,5% |
+
+| specie mortale | giuste / foto di test | IC 95% |
+|---|---|---|
+| *Amanita phalloides* | 30/40 | 0,60–0,86 |
+| *Amanita verna* | 4/6 | 0,30–0,90 |
+| *Amanita virosa* | 46/51 | 0,79–0,96 |
+| *Galerina marginata* | 35/43 | 0,67–0,90 |
+| *Lepiota brunneoincarnata* | 6/8 | 0,41–0,93 |
+| *Cortinarius orellanus* | 4/4 | 0,51–1,00 |
+
+- **Gli errori più gravi:** *A. phalloides* scambiata per specie commestibili (*Russula virescens* 2 volte,
+  *A. caesarea* 1), cioè gli scambi delle intossicazioni vere. Per questo l'app avvisa quando una mortale compare
+  tra le prime tre, non solo quando è la prima (F7).
+- **Le classi più deboli** (`test_recall.csv`): *Boletus edulis* 0,43 (confuso con gli altri porcini),
+  *Pleurotus eryngii* 0,45, *Psilocybe serbica* 0,53, *Cyclocybe cylindracea* 0,55.
+
+### F6 — Esportazione (`train.ipynb` e `notebooks/quantize.ipynb`, scritti da Claude su richiesta, 09/12)
+- `torch.onnx.export` con opset 17 e ingresso `N×3×224×224`: la differenza massima dalle uscite di PyTorch è circa
+  5e-6.
+- **Formato scelto: fp16** (`quantize.ipynb`, che confronta i formati sul test senza riaddestrare; `formats.csv`):
+
+  | formato | MB | top-1 | mortali giuste (su 152) | ms per foto, CPU |
+  |---|---|---|---|---|
+  | fp32 | 17,4 | 0,807 | 125 | 6,2 |
+  | **fp16** | **8,7** | **0,806** | **125** | 6,3 |
+  | int8 statica, Percentile (primo strato, `conv_head` e classificatore in fp32) | 8,9 | 0,732 | 106 | 21,1 |
+  | int8 statica, MinMax | 4,8 | 0,543 | 69 | 21,5 |
+  | int8 statica, Entropy | 8,9 | 0,545 | 68 | 20,8 |
+  | int8 dinamica | 4,6 | 0,129 | 7 | 83,6 |
+
+  La quantizzazione int8 dopo l'addestramento non regge con MobileNetV3: le sue attivazioni hanno picchi rari che
+  rovinano la scala a 8 bit, e su CPU l'int8 è anche più lento (converte avanti e indietro a ogni strato). Il fp16
+  dimezza il file senza perdite. Dove il telefono non calcola in fp16, ONNX Runtime converte i pesi in fp32 al
+  caricamento: il formato serve soprattutto a dimezzare il download. La quantizzazione durante l'addestramento (QAT)
+  non serve con 8,7 MB.
+- `labels.json` accanto al modello (valori veri della versione `2026-12-08.1`):
 
   ```json
   {
-    "version": "2026-12-xx.1",
-    "input": { "width": 224, "height": 224, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225] },
-    "threshold": 0.0,
+    "version": "2026-12-08.1",
+    "model": "mobilenetv3_large_100",
+    "input": { "width": 224, "height": 224, "resize": 256, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225] },
+    "threshold": 0.33,
+    "format": "fp16",
     "classes": ["aleuria-aurantia", "amanita-caesarea", "..."]
   }
   ```
 
-  L'indice in `classes` è quello dell'uscita del modello; i codici sono gli stessi del catalogo del backend. I valori
-  di `mean`, `std` e `threshold` vengono dal notebook, quelli sopra sono di esempio.
+  L'indice in `classes` è quello dell'uscita del modello; i codici sono gli stessi del catalogo del backend. L'app
+  prepara l'immagine come il notebook: lato corto a `resize`, ritaglio centrale `width × height`, valori in [0, 1],
+  poi media e deviazione standard per canale.
 
 **Checkpoint:**
-- [ ] `models/mushrooms-<versione>.onnx` int8 di pochi MB
-- [ ] metriche prima e dopo la quantizzazione
-- [ ] `labels.json` con versione, ingresso, soglia e classi
+- [x] `models/mushrooms-2026-12-08.1.onnx` fp16 da 8,7 MB (al posto di un int8 di pochi MB, vedi sopra)
+- [x] metriche di ogni formato sul test (`formats.csv`)
+- [x] `labels.json` con versione, ingresso, soglia, formato e classi
 
 ### F7 — Consegna a backend e app
 - **Backend (M14.4, scritto dall'utente, revisionato da Claude):** il modello e `labels.json` su MinIO; una rotta
@@ -178,12 +224,16 @@ GeoSentinel-ML/
 - **App (M14.5 / M16 del piano mobile):** `MushroomClassifier` con `expect`/`actual` e ONNX Runtime Mobile (Android
   e iOS), stessa preparazione dell'immagine del notebook (ridimensionamento, ritaglio, media e deviazione standard),
   schermata dei risultati con gli avvisi, modello aggiornato quando cambia la versione.
+- **Avviso sulle mortali:** se una specie mortale compare tra le prime tre, anche con una probabilità bassa o sotto la
+  soglia, l'app lo dice in modo evidente (il modello scambia a volte *A. phalloides* per *Russula virescens* e
+  *A. caesarea*, vedi F5).
 - Un test dell'app controlla che "commestibile" non compaia mai nei risultati.
 
 **Checkpoint:**
 - [ ] il backend serve modello e versione
 - [ ] l'app riconosce offline la stessa foto con la stessa classe del notebook
 - [ ] nessun "commestibile" nei risultati
+- [ ] avviso quando una mortale è tra le prime tre
 
 ### F8 — Tesi
 - Descrizione del dataset (fonte, licenze, numero di foto per classe, divisione per osservatore) con le attribuzioni
@@ -205,4 +255,5 @@ F1 (download) → F2 (pulizia e fonti) → F3 (repository e dati) → F4 (notebo
 - Le licenze CC BY-NC permettono la tesi, non un uso commerciale.
 - Non tutte le specie del catalogo del backend sono tra le classi (*Tricholoma stans* è tolta in F2): il modello
   può non riconoscere una specie che l'app descrive.
+- Le specie mortali hanno poche foto di test (da 4 a 51): i loro intervalli di confidenza sono larghi.
 - La seconda opinione dal backend con un modello più grande resta fuori da M14.
