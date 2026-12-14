@@ -218,9 +218,15 @@ GeoSentinel-ML/
 - [x] `labels.json` con versione, ingresso, soglia, formato e classi
 
 ### F7 — Consegna a backend e app
-- **Backend (M14.4, scritto dall'utente, revisionato da Claude):** il modello e `labels.json` su MinIO; una rotta
-  con la versione e l'URL firmato per scaricarli; schede delle specie estese alle classi del modello, ognuna con la sua
-  fonte in `R__mushroom_species.sql` (una `V25__...` se cambia lo schema).
+- **Backend (M14.4 del piano del backend, scritto dall'utente, revisionato da Claude):**
+  - si caricano su MinIO, con `mc cp` in `mushroom-models/<versione>/`, il modello e il suo `labels.json`;
+  - un ADMIN registra la versione (`POST /api/v1/mushroom-models`: il backend controlla le classi e calcola lo
+    SHA-256) e la attiva (`PUT /{version}/active`); tabella `mushroom_models` in `V25`;
+  - l'app legge `GET /api/v1/mushroom-models/current`: versione, URL firmato, hash, preparazione dell'immagine,
+    soglia e una scheda ridotta per ogni classe (nome, pericolosità `TOXIC`/`DEADLY` con la fonte, sosia), mai la
+    commestibilità;
+  - le schede ridotte delle classi fuori dal catalogo stanno in `R__mushroom_model_classes.sql`: per le tossiche le
+    fonti sono quelle di `manifests/toxic_candidates.csv` (Ministero della Salute, ISPRA QNB 15/2020).
 - **App (M14.5 / M16 del piano mobile):** `MushroomClassifier` con `expect`/`actual` e ONNX Runtime Mobile (Android
   e iOS), stessa preparazione dell'immagine del notebook (ridimensionamento, ritaglio, media e deviazione standard),
   schermata dei risultati con gli avvisi, modello aggiornato quando cambia la versione.
